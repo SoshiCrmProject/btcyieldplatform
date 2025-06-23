@@ -1,0 +1,304 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: btcyield_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: btcyield
+      POSTGRES_USER: btcyield_user
+      POSTGRES_PASSWORD: btcyield_dev_password
+      PGDATA: /data/postgres
+    volumes:
+      - postgres_data:/data/postgres
+      - ./backend/src/database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - btcyield_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U btcyield_user -d btcyield"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: btcyield_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass btcyield_redis_dev_password
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - btcyield_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ClickHouse Analytics Database
+  clickhouse:
+    image: clickhouse/clickhouse-server:23-alpine
+    container_name: btcyield_clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: btcyield_analytics
+      CLICKHOUSE_USER: btcyield_analytics
+      CLICKHOUSE_PASSWORD: btcyield_analytics_password
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./infrastructure/clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    networks:
+      - btcyield_network
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  # RabbitMQ Message Queue
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: btcyield_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: btcyield_rmq
+      RABBITMQ_DEFAULT_PASS: btcyield_rmq_password
+      RABBITMQ_DEFAULT_VHOST: btcyield
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    networks:
+      - btcyield_network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Elasticsearch for Logging
+  elasticsearch:
+    image: elasticsearch:8.10.2
+    container_name: btcyield_elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - xpack.security.enabled=false
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    networks:
+      - btcyield_network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Kibana for Log Visualization
+  kibana:
+    image: kibana:8.10.2
+    container_name: btcyield_kibana
+    restart: unless-stopped
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    networks:
+      - btcyield_network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  # Prometheus for Metrics
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: btcyield_prometheus
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - btcyield_network
+
+  # Grafana for Dashboards
+  grafana:
+    image: grafana/grafana:latest
+    container_name: btcyield_grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: btcyield_grafana_password
+      GF_USERS_ALLOW_SIGN_UP: false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infrastructure/monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./infrastructure/monitoring/grafana/datasources:/etc/grafana/provisioning/datasources
+    ports:
+      - "3001:3000"
+    networks:
+      - btcyield_network
+    depends_on:
+      - prometheus
+
+  # Nginx Reverse Proxy
+  nginx:
+    image: nginx:alpine
+    container_name: btcyield_nginx
+    restart: unless-stopped
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./infrastructure/nginx/conf.d:/etc/nginx/conf.d
+      - ./infrastructure/nginx/ssl:/etc/nginx/ssl
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - btcyield_network
+    depends_on:
+      - backend
+      - frontend
+
+  # MinIO for S3-compatible Object Storage
+  minio:
+    image: minio/minio:latest
+    container_name: btcyield_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: btcyield_minio_root
+      MINIO_ROOT_PASSWORD: btcyield_minio_password
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9001:9001"
+      - "9002:9000"
+    networks:
+      - btcyield_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # Backend API Service (for development)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+      target: development
+    container_name: btcyield_backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://btcyield_user:btcyield_dev_password@postgres:5432/btcyield
+      REDIS_URL: redis://:btcyield_redis_dev_password@redis:6379
+      RABBITMQ_URL: amqp://btcyield_rmq:btcyield_rmq_password@rabbitmq:5672/btcyield
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+    ports:
+      - "4000:4000"
+      - "9229:9229"
+    networks:
+      - btcyield_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    command: npm run start:dev
+
+  # Frontend Next.js Service (for development)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../infrastructure/docker/Dockerfile.frontend
+      target: development
+    container_name: btcyield_frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+      NEXT_PUBLIC_WS_URL: ws://localhost:4000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    ports:
+      - "3000:3000"
+    networks:
+      - btcyield_network
+    command: npm run dev
+
+  # Hardhat Node for Local Blockchain
+  hardhat:
+    build:
+      context: ./contracts
+      dockerfile: ../infrastructure/docker/Dockerfile.contracts
+    container_name: btcyield_hardhat
+    restart: unless-stopped
+    ports:
+      - "8545:8545"
+    networks:
+      - btcyield_network
+    command: npx hardhat node --hostname 0.0.0.0
+
+  # IPFS Node for Decentralized Storage
+  ipfs:
+    image: ipfs/go-ipfs:latest
+    container_name: btcyield_ipfs
+    restart: unless-stopped
+    environment:
+      IPFS_PROFILE: server
+    volumes:
+      - ipfs_staging:/export
+      - ipfs_data:/data/ipfs
+    ports:
+      - "4001:4001"
+      - "5001:5001"
+      - "8080:8080"
+    networks:
+      - btcyield_network
+
+networks:
+  btcyield_network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+volumes:
+  postgres_data:
+  redis_data:
+  clickhouse_data:
+  rabbitmq_data:
+  elasticsearch_data:
+  prometheus_data:
+  grafana_data:
+  minio_data:
+  ipfs_staging:
+  ipfs_data:
