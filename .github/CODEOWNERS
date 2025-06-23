@@ -1,0 +1,25 @@
+# Default owners for everything in the repo
+* @btcyield-admin
+
+# Smart Contracts - Require blockchain team review
+/contracts/ @btcyield-blockchain
+
+# Frontend - Require frontend team review
+/frontend/ @btcyield-frontend
+
+# Backend - Require backend team review
+/backend/ @btcyield-backend
+
+# Infrastructure - Require DevOps team review
+/infrastructure/ @btcyield-devops
+/.github/ @btcyield-devops
+
+# Documentation - Require documentation team review
+/docs/ @btcyield-docs
+*.md @btcyield-docs
+
+# Security-sensitive files - Require security team review
+SECURITY.md @btcyield-security
+.env.example @btcyield-security
+**/auth/ @btcyield-security
+**/security/ @btcyield-security

@@ -1,0 +1,29 @@
+name: Dependency Audit
+
+on:
+  schedule:
+    - cron: '0 0 * * *' # Daily
+  push:
+    branches: [main, develop]
+
+jobs:
+  audit:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Audit Frontend
+        run: |
+          cd frontend
+          npm audit --production
+          
+      - name: Audit Backend
+        run: |
+          cd backend
+          npm audit --production
+          
+      - name: Audit Contracts
+        run: |
+          cd contracts
+          npm audit --production
