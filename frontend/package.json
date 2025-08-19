@@ -14,7 +14,7 @@
     "format": "prettier --write \"src/**/*.{js,jsx,ts,tsx,json,md}\""
   },
   "dependencies": {
-    "next": "14.0.4",
+    "next": "15.4.7",
     "react": "18.2.0",
     "react-dom": "18.2.0",
     "@rainbow-me/rainbowkit": "^2.0.0",
